@@ -230,8 +230,61 @@ const dday = ds => { const [y, m, d] = ds.split('-').map(Number); const n = Math
 const V = {view: 'home', date: today(), ch: null, expMonth: thisMonth(), expCat: 'labor', repMonth: thisMonth(), year: +today().slice(0, 4), step: 0};
 const VIEWS = ['home', 'sales', 'expense', 'report', 'tax', 'setup'];
 
+// 매출 가져오기 링크: #add=<base64 JSON {days:{'YYYY-MM-DD':{bm:{...},cp:{...}}}}>
+let pendingAdd = null;
+function readAddLink(h) {
+  try {
+    const b = h.slice(4).replace(/-/g, '+').replace(/_/g, '/');
+    const o = JSON.parse(decodeURIComponent(escape(atob(b))));
+    if (!o || typeof o.days !== 'object') throw 0;
+    const days = {};
+    for (const [d, rec] of Object.entries(o.days)) {
+      if (!/^\d{4}-\d\d-\d\d$/.test(d) || !rec || typeof rec !== 'object') continue;
+      for (const [k, r] of Object.entries(rec)) {
+        if (!CH[k] || !r || typeof r !== 'object') continue;
+        const clean = {};
+        for (const f of ['sales', 'tip', 'orders', 'ad', 'dc', 'fee', 'pay', 'dlv']) if (Number.isFinite(+r[f]) && r[f] !== '' && r[f] != null) clean[f] = Math.round(+r[f]);
+        (days[d] = days[d] || {})[k] = clean;
+      }
+    }
+    return {days, note: typeof o.note === 'string' ? o.note.slice(0, 200) : ''};
+  } catch { return null; }
+}
+function vAdd() {
+  const p = pendingAdd;
+  if (!p) return `<div class="card"><h2>가져올 매출이 없어요</h2><p>링크가 잘렸거나 잘못됐어요. 링크를 다시 받아 주세요.</p><a class="btn" href="#home">홈으로</a></div>`;
+  const ds = Object.keys(p.days).sort(), tot = {};
+  let over = 0;
+  ds.forEach(d => Object.entries(p.days[d]).forEach(([k, r]) => {
+    const t = tot[k] = tot[k] || {n: 0, sales: 0, orders: 0}; t.n++; t.sales += r.sales || 0; t.orders += r.orders || 0;
+    if (D.days[d] && D.days[d][k]) over++;
+  }));
+  return `<div class="card"><h2>매출 가져오기</h2>
+    <p>${ds.length ? `${md(ds[0])} ~ ${md(ds[ds.length - 1])}, ${ds.length}일치예요.` : '가져올 날짜가 없어요.'}</p>
+    <table class="pl"><tbody>${Object.entries(tot).map(([k, t]) => `<tr><td>${CH[k].name}</td><td class="num">${t.n}일</td><td class="num">${won(t.sales)}</td><td class="num">${t.orders.toLocaleString()}건</td></tr>`).join('')}</tbody></table>
+    ${p.note ? `<p class="note">${esc(p.note)}</p>` : ''}
+    ${over ? `<p class="note">이미 넣어 둔 ${over}곳(날짜·앱)은 새 숫자로 바뀌어요. 다른 앱 숫자와 메모는 그대로예요.</p>` : ''}
+    ${D.sample ? `<p class="note">지금 있는 예시 데이터는 지우고 넣어요.</p>` : ''}
+    <div class="wiznav"><a class="btn ghost" href="#home">취소</a><button data-act="add-apply"${ds.length ? '' : ' disabled'}>넣기</button></div></div>`;
+}
+function applyAdd() {
+  const p = pendingAdd; if (!p) return;
+  if (D.sample) { D.days = {}; D.exp = []; D.fixed = []; D.sample = false; }
+  let n = 0;
+  for (const [d, rec] of Object.entries(p.days)) {
+    const day = D.days[d] = D.days[d] || {};
+    for (const [k, r] of Object.entries(rec)) { day[k] = r; n++; }
+    day.savedAt = Date.now();
+  }
+  pendingAdd = null; save(); toast(`매출 ${Object.keys(p.days).length}일치를 넣었어요.`);
+  location.hash = 'report';
+}
+const md = d => +d.slice(5, 7) + '/' + +d.slice(8, 10);
+
 function route() {
   const h = location.hash.slice(1);
+  if (h.startsWith('add=')) { pendingAdd = readAddLink(h); history.replaceState(null, '', location.pathname + location.search + '#add'); V.view = 'add'; render(); window.scrollTo(0, 0); return; }
+  if (h === 'add') { V.view = 'add'; render(); return; }
   V.view = VIEWS.includes(h) ? h : 'home';
   if (!S().setup && V.view !== 'setup' && V.view !== 'home') { /* 설정 전에도 둘러볼 수 있게 둠 */ }
   render();
@@ -240,7 +293,7 @@ function route() {
 function render() {
   document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.v === V.view));
   document.querySelector('.gear').classList.toggle('on', V.view === 'setup');
-  const fn = {home: vHome, sales: vSales, expense: vExpense, report: vReport, tax: vTax, setup: vSetup}[V.view];
+  const fn = {home: vHome, sales: vSales, expense: vExpense, report: vReport, tax: vTax, setup: vSetup, add: vAdd}[V.view];
   $('view').innerHTML = (D.sample && V.view !== 'setup' ? `<div class="banner"><span>지금 보이는 숫자는 <b>예시 데이터</b>예요.</span><button class="sm ghost" data-act="clear-sample">예시 지우고 시작하기</button></div>` : '')
     + (!storageOk ? `<div class="warn">이 브라우저는 데이터를 저장하지 못하고 있어요. 설정의 백업으로 기록을 따로 보관해 주세요.</div>` : '')
     + fn();
@@ -599,6 +652,7 @@ view.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   const act = b.dataset.act, k = b.dataset.k;
   switch (act) {
+    case 'add-apply': applyAdd(); break;
     case 'sample': makeSample(); toast('예시 데이터를 넣었어요.'); location.hash = 'home'; render(); break;
     case 'clear-sample': D = {v: 1, settings: Object.assign(S(), {setup: false}), days: {}, exp: [], fixed: [], sample: false}; save(); V.step = 0; location.hash = 'setup'; render(); break;
     case 'day': V.date = shiftDay(V.date, +k); render(); break;

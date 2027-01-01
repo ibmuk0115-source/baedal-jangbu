@@ -1,5 +1,5 @@
 // 오프라인에서도 앱이 열리도록 앱 파일을 저장해 둡니다. 파일을 바꾸면 VERSION을 올리세요.
-const VERSION = 'baedal-v1';
+const VERSION = 'baedal-v2';
 const FILES = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
