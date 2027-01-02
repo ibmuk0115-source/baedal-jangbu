@@ -116,8 +116,11 @@ function fixedFor(m) {
 function monthExp(m) {
   return D.exp.filter(e => e.date && e.date.startsWith(m)).concat(fixedFor(m));
 }
-function monthAgg(m) {
-  const a = {m, rev: 0, fee: 0, dlv: 0, ad: 0, dc: 0, fvat: 0, cogs: 0, orders: 0, tsales: 0, vin: 0, days: 0, ch: {}, cat: {}, exVin: 0, exBase: 0, nExp: 0};
+// pro: 진행 중인 이번 달이면 고정 지출을 오늘까지 지난 날짜만큼만 뺀다 (홈 화면용)
+const monthFrac = m => { if (m !== thisMonth()) return 1; const [y, mm, dd] = today().split('-').map(Number); return dd / new Date(y, mm, 0).getDate(); };
+function monthAgg(m, pro) {
+  const pf = pro ? monthFrac(m) : 1;
+  const a = {m, pf, rev: 0, fee: 0, dlv: 0, ad: 0, dc: 0, fvat: 0, cogs: 0, orders: 0, tsales: 0, vin: 0, days: 0, ch: {}, cat: {}, exVin: 0, exBase: 0, nExp: 0};
   CH_ORDER.forEach(k => a.ch[k] = {rev: 0, net: 0, orders: 0});
   CATS.forEach(c => a.cat[c.k] = 0);
   const rate = S().cogsMode === 'rate';
@@ -133,11 +136,12 @@ function monthAgg(m) {
     }
   }
   for (const e of monthExp(m)) {
-    if (rate && e.cat === 'food') { a.foodSkipped = (a.foodSkipped || 0) + e.amt; continue; }
-    a.cat[e.cat] = (a.cat[e.cat] || 0) + e.amt; if (!e.isFixed) a.nExp++;
+    const amt = e.isFixed && pf < 1 ? Math.round(e.amt * pf) : e.amt;
+    if (rate && e.cat === 'food') { a.foodSkipped = (a.foodSkipped || 0) + amt; continue; }
+    a.cat[e.cat] = (a.cat[e.cat] || 0) + amt; if (!e.isFixed) a.nExp++;
     if (e.cat === 'tax' || e.cat === 'labor') continue;
-    if (e.proof === 'tax') a.exVin += Math.round(e.amt / 11);
-    if (e.proof === 'exempt') a.exBase += e.amt;
+    if (e.proof === 'tax') a.exVin += Math.round(amt / 11);
+    if (e.proof === 'exempt') a.exBase += amt;
   }
   if (rate) {
     a.food = a.cogs;
@@ -210,6 +214,14 @@ function yearTax(y) {
   return {y, n, nEff, short, factor, net: t.net, vat, vatDue, vatProj, income, proj, ded, base, r, prog, calc, std, itax, local,
     total: itax + local, monthly: Math.round((itax + local + vatProj) / 12), has: t.has};
 }
+// 올해 기록이 2개월이 안 되면 작년 기록으로 세금 적립액을 잡는다
+function taxBasis() {
+  const cy = +today().slice(0, 4), t = yearTax(cy);
+  if (t.has && !t.short) return {t, prev: false};
+  const p = yearTax(cy - 1);
+  return p.has ? {t: p, prev: true} : {t, prev: false};
+}
+function pickTaxYear() { const cy = +today().slice(0, 4); V.year = +today().slice(5, 7) <= 5 && taxBasis().prev ? cy - 1 : cy; }
 function deadlines() {
   const t = today(), y = +t.slice(0, 4), out = [];
   for (const yy of [y, y + 1]) {
@@ -277,7 +289,7 @@ function applyAdd() {
     for (const [k, r] of Object.entries(rec)) { day[k] = r; n++; }
     day.savedAt = Date.now();
   }
-  pendingAdd = null; save(); toast(`매출 ${Object.keys(p.days).length}일치를 넣었어요.`);
+  pendingAdd = null; save(); pickTaxYear(); toast(`매출 ${Object.keys(p.days).length}일치를 넣었어요.`);
   location.hash = 'report';
 }
 const md = d => +d.slice(5, 7) + '/' + +d.slice(8, 10);
@@ -309,9 +321,21 @@ const SHARE_TEXT = '배민·쿠팡이츠·요기요 수수료 다 빼고 진짜 
 
 // ---------------- 홈 ----------------
 function vHome() {
-  const m = thisMonth(), a = monthAgg(m), td = dayCalc(D.days[today()]), tx = yearTax(+m.slice(0, 4)), dl = deadlines()[0];
-  const welcome = !S().setup ? `<div class="welcome"><h2>처음 오셨네요</h2><p>원가율, 쓰는 배달앱, 월세 같은 고정 지출, 과세 유형을 4단계로 설정하면 바로 쓸 수 있어요. 2분이면 끝나요.</p>
-   <div class="acts"><a class="btn pri" href="#setup">기본 설정 시작</a>${D.sample ? '' : '<button data-act="sample">예시 데이터로 둘러보기</button>'}</div></div><section></section>` : '';
+  const m = thisMonth(), a = monthAgg(m, true), tb = taxBasis(), tx = tb.t, dl = deadlines()[0];
+  const empty = !D.sample && !Object.keys(D.days).length && !D.exp.length && !D.fixed.length;
+  if (!S().setup && empty) return `<div class="hero">
+   <p class="kick">배민 · 쿠팡이츠 · 요기요 사장님용 무료 장부</p>
+   <h1>수수료 다 빼고<br>진짜 얼마 남았는지</h1>
+   <ul class="vals">
+    <li><b>하루 1분 입력</b><span>앱별 주문금액과 주문 수만 넣으면 수수료·배달비·부가세는 자동 계산</span></li>
+    <li><b>세무사 사무실 같은 월 보고서</b><span>월세·인건비·공과금까지 뺀 진짜 순이익</span></li>
+    <li><b>세금 미리 알기</b><span>부가세·종합소득세 예상과 매달 떼어 둘 금액</span></li>
+   </ul>
+   <div class="acts"><a class="btn pri" href="#setup">2분 만에 시작하기</a><button data-act="sample">예시로 먼저 둘러보기</button></div>
+   <p class="note">가입 없이 써요. 기록은 이 휴대폰 안에만 저장돼요.</p></div>`;
+  const welcome = !S().setup ? `<div class="welcome"><h2>기본 설정이 아직이에요</h2><p>원가율, 쓰는 배달앱, 고정 지출, 과세 유형을 넣으면 숫자가 정확해져요. 2분이면 끝나요.</p>
+   <div class="acts"><a class="btn pri" href="#setup">기본 설정 하기</a></div></div><section></section>` : '';
+  const tdHas = dayCalc(D.days[today()]).has, dayK = tdHas ? today() : shiftDay(today(), -1), td = dayCalc(D.days[dayK]);
   const parts = [['재료비', a.food, '--c1'], ['배달앱 비용', a.plat, '--c2'], ['인건비', a.cat.labor, '--c3'], ['임대료', a.cat.rent, '--c4'], ['공과금', a.cat.util, '--c5'], ['기타 경비', a.cat.etc, '--c6'], ['순이익', Math.max(0, a.net), '--c7']];
   const tot = parts.reduce((s, p) => s + p[1], 0) || 1;
   const last7 = Array.from({length: 7}, (_, i) => shiftDay(today(), i - 6)).map(ds => ({ds, d: dayCalc(D.days[ds])}));
@@ -328,13 +352,13 @@ function vHome() {
   }
   return welcome + nudges.join('') + `
   <div class="slab">
-   <p class="lb">${mlabel(m)} 순이익</p><p class="small">월세·인건비·공과금까지 뺀 금액</p>
+   <p class="lb">${mlabel(m)} 순이익${a.pf < 1 ? ' <span class="small">(오늘까지)</span>' : ''}</p><p class="small">${a.pf < 1 ? '월세·인건비는 오늘까지 지난 날짜만큼만 뺐어요' : '월세·인건비·공과금까지 뺀 금액'}</p>
    <p class="big num ${a.net < 0 ? 'neg' : ''}">${won(a.net)}</p>
    <p class="sub num">매출 ${won(a.rev)} · 순이익률 ${pct(a.net, a.rev)} · ${a.days}일 기록</p>
   </div>
   <div class="stats">
-   <a href="#sales"><small>오늘 순이익</small><strong class="num ${td.net < 0 ? 'neg' : ''}">${td.has ? won(td.net) : '입력 전'}</strong><em>${td.has ? '매출 ' + won(td.rev) + ' · 고정비 제외' : '매출을 입력해 주세요'}</em></a>
-   <a href="#tax"><small>이번 달 세금 적립 추천</small><strong class="num">${tx.has ? won(tx.monthly) : '-'}</strong><em>부가세 + 종합소득세 예상</em></a>
+   <a href="#sales" data-act="go-sales" data-k="${dayK}"><small>${tdHas ? '오늘' : '어제'} 남은 돈</small><strong class="num ${td.net < 0 ? 'neg' : ''}">${td.has ? won(td.net) : '입력 전'}</strong><em>${td.has ? '매출 ' + won(td.rev) + ' · 고정비 빼기 전' : '매출을 넣어 주세요'}</em></a>
+   <a href="#tax"><small>매달 세금 떼어 둘 돈</small><strong class="num">${tx.has ? won(tx.monthly) : '-'}</strong><em>${tb.prev ? tx.y + '년 기록 기준' : '부가세 + 종합소득세 예상'}</em></a>
    <a href="#tax"><small>다음 세금 신고</small><strong>${dl ? esc(dday(dl[0])) : '-'}</strong><em>${dl ? esc(dl[0].slice(5).replace('-', '/') + ' ' + dl[1]) : ''}</em></a>
   </div>
   <div class="row2"><a class="btn pri" href="#sales">매출 입력</a><a class="btn" href="#expense">지출 입력</a></div>
@@ -342,7 +366,7 @@ function vHome() {
    <h2>이번 달 돈이 나간 곳</h2>
    ${a.rev ? `<div class="stack" role="img" aria-label="매출 구성">${parts.map(([l, v, c]) => `<i title="${l} ${won(v)}" style="width:${v / tot * 100}%;background:var(${c})"></i>`).join('')}</div>
    <div class="legend">${parts.map(([l, v, c]) => `<div><s style="--c:var(${c})"></s><span>${l}</span><b class="num">${won(v)}</b><span class="num">${pct(v, a.rev)}</span></div>`).join('')}</div>
-   ${a.net < 0 ? `<p class="note">이번 달은 아직 적자예요. 순이익은 0으로 표시했어요.</p>` : ''}` : `<div class="empty">이번 달 매출을 입력하면 여기에 나와요.</div>`}
+   ${a.net < 0 ? `<p class="note">이번 달은 아직 적자예요. 순이익은 0으로 표시했어요.</p>` : ''}${a.pf < 1 ? `<p class="note">고정비는 오늘까지 지난 날짜만큼만 넣었어요. 한 달 전체는 보고서에서 볼 수 있어요.</p>` : ''}` : `<div class="empty">이번 달 매출을 입력하면 여기에 나와요.</div>`}
   </section>
   <section>
    <h2>최근 7일 순이익</h2>
@@ -525,27 +549,31 @@ after.expense = () => {
 
 // ---------------- 보고서 ----------------
 function vReport() {
-  const m = V.repMonth, a = monthAgg(m), p = monthAgg(shiftMonth(m, -1));
+  const m = V.repMonth, a = monthAgg(m), p = monthAgg(shiftMonth(m, -1)), cur = m === thisMonth(), cmp = p.has && !cur;
   const row = (l, v, pv, cls = '', sign = -1) => {
     const diff = v - pv; const good = sign > 0 ? diff > 0 : diff < 0;
-    return `<tr class="${cls}"><td>${l}</td><td class="num ${cls === 'total' ? 'hi' : ''}">${won(sign < 0 && v ? -v : v)}</td><td class="num pc">${pct(v, a.rev)}</td><td class="num d ${diff && p.has ? (good ? 'pos' : 'neg') : 'mute'}">${p.has && diff ? (diff > 0 ? '+' : '') + won(diff) : '-'}</td></tr>`;
+    return `<tr class="${cls}"><td>${l}</td><td class="num ${cls === 'total' ? 'hi' : ''}">${won(sign < 0 && v ? -v : v)}</td><td class="num pc">${pct(v, a.rev)}</td>${cmp ? `<td class="num d ${diff ? (good ? 'pos' : 'neg') : 'mute'}">${diff ? (diff > 0 ? '+' : '') + won(diff) : '-'}</td>` : ''}</tr>`;
   };
+  const ap = cur ? monthAgg(m, true) : null;
   const chs = CH_ORDER.filter(k => a.ch[k].rev || p.ch[k].rev);
   const body = !a.has ? `<div class="empty">${mlabel(m)} 기록이 없어요.</div>` : `
-  <div class="slab"><p class="lb">${mlabel(m)} 순이익</p><p class="big num ${a.net < 0 ? 'neg' : ''}">${won(a.net)}</p>
-   <p class="sub num">매출 ${won(a.rev)} · 순이익률 ${pct(a.net, a.rev)}${p.has ? ' · 지난달보다 ' + (a.net - p.net >= 0 ? '+' : '') + won(a.net - p.net) : ''}</p></div>
+  ${cur ? `<div class="slab"><p class="lb">${mlabel(m)} 순이익 <span class="small">(오늘까지)</span></p><p class="big num ${ap.net < 0 ? 'neg' : ''}">${won(ap.net)}</p>
+   <p class="sub num">매출 ${won(a.rev)} · 순이익률 ${pct(ap.net, a.rev)}</p></div>
+  <p class="note">아직 진행 중인 달이에요. 위 숫자는 고정비를 오늘까지 날짜만큼만 뺀 금액이고, 아래 손익표에는 고정비가 한 달치 모두 들어가 있어요. 지난달과 비교는 달이 끝나면 보여 드려요.</p>`
+  : `<div class="slab"><p class="lb">${mlabel(m)} 순이익</p><p class="big num ${a.net < 0 ? 'neg' : ''}">${won(a.net)}</p>
+   <p class="sub num">매출 ${won(a.rev)} · 순이익률 ${pct(a.net, a.rev)}${cmp ? ' · 지난달보다 ' + (a.net - p.net >= 0 ? '+' : '') + won(a.net - p.net) : ''}</p></div>`}
   <section>
   <h2>손익표</h2>
   <table class="pl">
-   <thead><tr><th>항목</th><th>금액</th><th class="pc">매출 대비</th><th>지난달 대비</th></tr></thead>
+   <thead><tr><th>항목</th><th>금액</th><th class="pc">매출 대비</th>${cmp ? '<th>지난달 대비</th>' : ''}</tr></thead>
    <tbody>
-    <tr class="sec"><td colspan="4">매출</td></tr>
+    <tr class="sec"><td colspan="${cmp ? 4 : 3}">매출</td></tr>
     ${chs.map(k => row(CH[k].name, a.ch[k].rev, p.ch[k].rev, 'sub', 1)).join('')}
     ${row('매출 합계', a.rev, p.rev, '', 1)}
-    <tr class="sec"><td colspan="4">배달앱 비용</td></tr>
+    <tr class="sec"><td colspan="${cmp ? 4 : 3}">배달앱 비용</td></tr>
     ${row('중개·결제 수수료', a.fee, p.fee, 'sub')}${row('배달비', a.dlv, p.dlv, 'sub')}${row('광고비', a.ad, p.ad, 'sub')}${row('할인·쿠폰', a.dc, p.dc, 'sub')}${a.fvat || p.fvat ? row('수수료 부가세', a.fvat, p.fvat, 'sub') : ''}
     ${row('배달앱 비용 합계', a.plat, p.plat)}
-    <tr class="sec"><td colspan="4">운영 비용</td></tr>
+    <tr class="sec"><td colspan="${cmp ? 4 : 3}">운영 비용</td></tr>
     ${row(S().cogsMode === 'rate' ? '재료비 (원가율 ' + S().cogs + '%)' : '재료비', a.food, p.food, 'sub')}
     ${row('인건비', a.cat.labor, p.cat.labor, 'sub')}${row('임대료', a.cat.rent, p.cat.rent, 'sub')}${row('공과금', a.cat.util, p.cat.util, 'sub')}${row('기타 경비', a.cat.etc, p.cat.etc, 'sub')}
     ${row('운영 비용 합계', a.food + a.opex, p.food + p.opex)}
@@ -593,6 +621,7 @@ function vTax() {
   return `<h1>세금 예상</h1>
   <p class="mute" style="margin:6px 0 14px">입력한 매출과 지출로 계산한 <b>참고용 예상치</b>예요. 실제 금액은 장부 방식과 공제 항목에 따라 달라지니, 신고는 홈택스나 세무사와 함께 하세요.</p>
   <div class="mbar"><button class="ghost" data-act="year" data-k="-1" aria-label="이전 해">‹</button><strong>${y}년</strong><button class="ghost" data-act="year" data-k="1" aria-label="다음 해">›</button></div>
+  ${y === cy - 1 && +today().slice(5, 7) <= 5 ? `<p class="note" style="margin:0 0 10px">지금은 <b>${y}년 세금을 신고하는 기간</b>이라 ${y}년을 먼저 보여 드려요. 올해 예상은 › 를 누르세요.</p>` : ''}
   ${!t.has ? `<div class="empty">${y}년 기록이 없어요. 매출과 지출을 입력하면 세금이 계산돼요.</div>` : `
   <div class="slab"><p class="lb">매달 떼어 두면 좋은 금액</p><p class="big num">${won(t.monthly)}</p>
    <p class="sub num">1년 예상: 종합소득세 ${won(t.total)} + 부가세 ${won(t.vatProj)}${t.factor > 1 ? ' · ' + t.nEff.toFixed(1) + '개월 기록을 1년으로 늘려 계산' : ''}</p></div>
@@ -736,7 +765,7 @@ view.addEventListener('click', e => {
       if (navigator.share) navigator.share({title: '배달 장부', text: SHARE_TEXT, url: APP_URL()}).catch(() => {});
       else copy(SHARE_TEXT + '\n' + APP_URL(), '링크를 복사했어요. 카톡이나 사장님 모임방에 붙여 넣으세요.');
       break;
-    case 'sample': makeSample(); toast('예시 데이터를 넣었어요.'); location.hash = 'home'; render(); break;
+    case 'sample': makeSample(); pickTaxYear(); toast('예시 데이터를 넣었어요.'); location.hash = 'home'; render(); break;
     case 'clear-sample': D = {v: 1, settings: Object.assign(S(), {setup: false}), days: {}, exp: [], fixed: [], sample: false, ui: D.ui}; save(); V.step = 0; location.hash = 'setup'; render(); break;
     case 'day': V.date = shiftDay(V.date, +k); render(); break;
     case 'ch': V.ch = k; render(); break;
@@ -828,11 +857,13 @@ function exportFile() {
 function importData(text) {
   let o; try { o = JSON.parse(text); } catch { toast('백업 내용을 읽지 못했어요.'); return; }
   if (!o || typeof o !== 'object' || !o.days) { toast('배달 장부 백업이 아니에요.'); return; }
-  D = normalize(o); D.settings.setup = true; save(); toast('백업을 불러왔어요.'); location.hash = 'home'; render();
+  D = normalize(o); D.settings.setup = true; save(); pickTaxYear(); toast('백업을 불러왔어요.'); location.hash = 'home'; render();
 }
 
 // ---------------- 시작 ----------------
 load();
+// 1~5월은 작년 세금 신고 기간: 올해 기록이 적으면 세금 화면을 작년으로 연다
+pickTaxYear();
 addEventListener('hashchange', route);
 route();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
