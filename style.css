@@ -156,3 +156,19 @@ section{margin-top:26px}
 .fixed-add{display:grid;gap:10px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
 textarea{width:100%;min-height:120px;border:1.5px solid var(--line);border-radius:10px;padding:10px;font:14px/1.4 ui-monospace,monospace;background:var(--bg);color:var(--ink)}
 @media(prefers-reduced-motion:no-preference){#toast{transition:opacity .2s}.bar .t i{transition:width .3s}}
+
+/* 쉬운 입력 */
+.qrow{display:grid;grid-template-columns:5.2em minmax(0,1.4fr) minmax(0,1fr);gap:8px;align-items:center;padding:4px 0}
+.qrow b{font-size:16px}
+.qh{font-size:13px;font-weight:700;color:var(--mute);padding-top:0}
+.qh span:not(:first-child){text-align:right;padding-right:12px}
+.quick input{font-size:18px;font-weight:700}
+#s-day{margin-top:12px}
+details.more{margin-top:14px;border:1.5px solid var(--line);border-radius:14px;padding:4px 14px 14px}
+details.more>summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:700;list-style:none}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::after{content:'＋';margin-left:auto;font-weight:800}
+details.more[open]>summary::after{content:'－'}
+details.more:not([open]){padding-bottom:4px}
+.nudge{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;border:1.5px solid var(--ink);border-radius:14px;padding:10px 12px 10px 14px;margin-bottom:12px;font-size:15px}
+.share{border-top:1px solid var(--line);padding-top:20px}

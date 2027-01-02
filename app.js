@@ -60,7 +60,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const toast = t => { const el = $('toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 2200); };
 
 // ---------------- 저장 ----------------
-let D = {v: 1, settings: defSettings(), days: {}, exp: [], fixed: [], sample: false};
+let D = {v: 1, settings: defSettings(), days: {}, exp: [], fixed: [], sample: false, ui: {}};
 let storageOk = true;
 function load() {
   try {
@@ -73,7 +73,8 @@ function normalize(o) {
   const dc = defSettings().ch;
   s.ch = Object.fromEntries(CH_ORDER.map(k => [k, Object.assign({}, dc[k], (o.settings && o.settings.ch && o.settings.ch[k]) || {})]));
   return {v: 1, settings: s, days: o.days && typeof o.days === 'object' ? o.days : {},
-    exp: Array.isArray(o.exp) ? o.exp : [], fixed: Array.isArray(o.fixed) ? o.fixed : [], sample: !!o.sample};
+    exp: Array.isArray(o.exp) ? o.exp : [], fixed: Array.isArray(o.fixed) ? o.fixed : [], sample: !!o.sample,
+    ui: o.ui && typeof o.ui === 'object' ? o.ui : {}};
 }
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(D)); storageOk = true; }
@@ -228,7 +229,7 @@ const dday = ds => { const [y, m, d] = ds.split('-').map(Number); const n = Math
 
 // ---------------- 화면 상태 ----------------
 const V = {view: 'home', date: today(), ch: null, expMonth: thisMonth(), expCat: 'labor', repMonth: thisMonth(), year: +today().slice(0, 4), step: 0};
-const VIEWS = ['home', 'sales', 'expense', 'report', 'tax', 'setup'];
+const VIEWS = ['home', 'sales', 'bulk', 'expense', 'report', 'tax', 'setup'];
 
 // 매출 가져오기 링크: #add=<base64 JSON {days:{'YYYY-MM-DD':{bm:{...},cp:{...}}}}>
 let pendingAdd = null;
@@ -291,15 +292,20 @@ function route() {
   window.scrollTo(0, 0);
 }
 function render() {
-  document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.v === V.view));
+  document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.v === (V.view === 'bulk' ? 'sales' : V.view)));
   document.querySelector('.gear').classList.toggle('on', V.view === 'setup');
-  const fn = {home: vHome, sales: vSales, expense: vExpense, report: vReport, tax: vTax, setup: vSetup, add: vAdd}[V.view];
+  const fn = {home: vHome, sales: vSales, expense: vExpense, report: vReport, tax: vTax, setup: vSetup, add: vAdd, bulk: vBulk}[V.view];
   $('view').innerHTML = (D.sample && V.view !== 'setup' ? `<div class="banner"><span>지금 보이는 숫자는 <b>예시 데이터</b>예요.</span><button class="sm ghost" data-act="clear-sample">예시 지우고 시작하기</button></div>` : '')
     + (!storageOk ? `<div class="warn">이 브라우저는 데이터를 저장하지 못하고 있어요. 설정의 백업으로 기록을 따로 보관해 주세요.</div>` : '')
     + fn();
   after[V.view] && after[V.view]();
 }
 const after = {};
+let installEvt = null;
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; if (V.view === 'home') render(); });
+const APP_URL = () => location.origin + location.pathname;
+const SHARE_TEXT = '배민·쿠팡이츠·요기요 수수료 다 빼고 진짜 남는 돈이랑 세금 예상까지 보여주는 무료 장부 앱이에요.';
 
 // ---------------- 홈 ----------------
 function vHome() {
@@ -311,7 +317,16 @@ function vHome() {
   const last7 = Array.from({length: 7}, (_, i) => shiftDay(today(), i - 6)).map(ds => ({ds, d: dayCalc(D.days[ds])}));
   const mx = Math.max(1, ...last7.map(x => Math.abs(x.d.net)));
   const neg = last7.some(x => x.d.net < 0);
-  return welcome + `
+  const yd = shiftDay(today(), -1), ydHas = dayCalc(D.days[yd]).has;
+  const nudges = [];
+  if (S().setup && !D.sample && !ydHas) nudges.push(`<div class="nudge"><span><b>어제(${esc(dlabel(yd))}) 매출</b>을 아직 안 넣었어요.</span><button class="sm pri" data-act="go-sales" data-k="${yd}">지금 넣기</button></div>`);
+  const nDays = Object.keys(D.days).length, lb = D.ui.lastBackup || 0;
+  if (!D.sample && nDays >= 7 && Date.now() - lb > 14 * 864e5) nudges.push(`<div class="nudge"><span>기록 ${nDays}일치가 이 휴대폰에만 있어요. <b>2주에 한 번 백업</b>해 두세요.</span><button class="sm" data-act="export">백업하기</button></div>`);
+  if (S().setup && !D.ui.hideInstall && !isStandalone()) {
+    if (installEvt) nudges.push(`<div class="nudge"><span><b>홈 화면에 추가</b>하면 앱처럼 바로 열려요.</span><span class="acts" style="margin:0"><button class="sm pri" data-act="install">추가하기</button><button class="sm ghost" data-act="hide-install" aria-label="그만 보기">닫기</button></span></div>`);
+    else if (/iphone|ipad|ipod/i.test(navigator.userAgent)) nudges.push(`<div class="nudge"><span>아래 <b>공유 버튼 → 홈 화면에 추가</b>를 누르면 앱처럼 바로 열려요.</span><button class="sm ghost" data-act="hide-install">닫기</button></div>`);
+  }
+  return welcome + nudges.join('') + `
   <div class="slab">
    <p class="lb">${mlabel(m)} 순이익</p><p class="small">월세·인건비·공과금까지 뺀 금액</p>
    <p class="big num ${a.net < 0 ? 'neg' : ''}">${won(a.net)}</p>
@@ -336,6 +351,11 @@ function vHome() {
      const w = Math.abs(d.net) / mx * (neg ? 50 : 100), base = neg ? 50 : 0, left = d.net < 0 ? base - w : base;
      return `<div class="bar"><span>${esc(dlabel(ds).replace(/^\d+월 /, ''))}</span><span class="t"><i class="${d.net < 0 ? 'm' : ''}" style="left:${left}%;width:${w}%"></i></span><b class="num ${d.net < 0 ? 'neg' : ''}">${d.has ? won(d.net) : '-'}</b></div>`;
    }).join('')}</div>
+  </section>
+  <section class="share">
+   <h2>주변 사장님께 알려주세요</h2>
+   <p class="mute small">무료 앱이에요. 같이 쓰는 사장님이 많아질수록 더 좋아져요.</p>
+   <div class="acts"><button data-act="share">링크 보내기</button></div>
   </section>`;
 }
 
@@ -352,12 +372,21 @@ function vSales() {
   if (!V.ch || !list.includes(V.ch)) V.ch = list[0];
   const rec = D.days[V.date] || {};
   const k = V.ch, c = CH[k], r = rec[k] || {};
-  const fields = FIELDS.filter(f => !f[3] || c[f[3]]);
+  const fields = FIELDS.filter(f => (!f[3] || c[f[3]]) && f[0] !== 'sales' && f[0] !== 'orders');
   let lastG = '';
   return `
   <h1>매출 입력</h1>
-  <p class="mute" style="margin:6px 0 14px">정산 내역의 숫자를 넣어 주세요. 수수료·배달비 칸을 비워 두면 설정한 요율로 자동 계산해요. 입력하면 바로 저장돼요.</p>
+  <p class="mute" style="margin:6px 0 14px">앱별 주문금액과 주문 수만 넣어도 돼요. 수수료·배달비는 설정한 요율로 자동 계산하고, 입력하면 바로 저장돼요.</p>
   <div class="datebar"><button class="ghost" data-act="day" data-k="-1" aria-label="전날">‹</button><input type="date" id="s-date" value="${esc(V.date)}" aria-label="날짜"><button class="ghost" data-act="day" data-k="1" aria-label="다음날">›</button></div>
+  <div class="card quick" style="margin-top:12px">
+   <div class="qrow qh"><span>앱</span><span>주문금액 (원)</span><span>주문 수</span></div>
+   ${list.map(x => { const rx = rec[x] || {}; return `<div class="qrow"><b>${CH[x].name}</b>
+    <input class="r num" data-q="${x}" data-f="sales" inputmode="numeric" autocomplete="off" aria-label="${CH[x].name} 주문금액" value="${esc(fmtIn(rx.sales))}">
+    <input class="r num" data-q="${x}" data-f="orders" inputmode="numeric" autocomplete="off" aria-label="${CH[x].name} 주문 수" value="${esc(fmtIn(rx.orders))}"></div>`; }).join('')}
+  </div>
+  <section class="card" id="s-day"></section>
+  <details class="more" id="s-detail"${V.detail ? ' open' : ''}><summary>수수료·광고비·할인까지 정확하게 넣기</summary>
+  <p class="mute small" style="margin:8px 0 0">정산서 숫자가 있으면 넣어 주세요. 비워 둔 칸은 자동 계산해요.</p>
   <div class="tabs" role="tablist">${list.map(x => { const cc = chCalc(x, rec[x]); return `<button role="tab" aria-selected="${x === k}" class="${x === k ? 'on' : ''}" data-act="ch" data-k="${x}">${CH[x].name}${cc.has ? ' <small class="num">' + won(cc.rev) + '</small>' : ''}</button>`; }).join('')}</div>
   <div class="card" id="s-card">
    ${fields.map(([f, l, g, , auto]) => {
@@ -367,10 +396,10 @@ function vSales() {
    }).join('')}
    <div class="res" id="s-res"></div>
   </div>
+  </details>
   <div class="fg"><label for="s-memo">메모</label><input type="text" id="s-memo" value="${esc(rec.memo || '')}" placeholder="예: 비 와서 주문 많음"></div>
-  <section class="card" id="s-day"></section>
-  <div class="acts"><button class="ghost" data-act="del-day" id="del-day" ${D.days[V.date] ? '' : 'hidden'}>이 날짜 기록 지우기</button></div>
-  <p class="status" id="s-status"></p>`;
+  <p class="status" id="s-status"></p>
+  <div class="acts"><a class="btn" href="#bulk">여러 날 한 번에 넣기</a><button class="ghost" data-act="del-day" id="del-day" ${D.days[V.date] ? '' : 'hidden'}>이 날짜 기록 지우기</button></div>`;
 }
 function salesResult() {
   const rec = D.days[V.date] || {};
@@ -388,22 +417,67 @@ function salesResult() {
    <div class="m"><span>${S().cogsMode === 'rate' ? '배달앱 비용과 재료비를 뺀 금액. 월세·인건비는 월 보고서에서 빼요.' : '배달앱 비용을 뺀 금액. 재료비·월세·인건비는 월 보고서에서 빼요.'}</span></div></div>`;
   const btn = $('del-day'); if (btn) btn.hidden = !D.days[V.date];
 }
-after.sales = () => { if ($('s-res')) salesResult(); };
+after.sales = () => {
+  if ($('s-res')) salesResult();
+  const dt = $('s-detail'); if (dt) dt.addEventListener('toggle', () => { V.detail = dt.open; });
+};
+
+// ---------------- 여러 날 한 번에 ----------------
+const BULK_F = [['sales', '주문금액'], ['orders', '주문 수'], ['ad', '광고비', 'hasAd'], ['dc', '가게 부담 할인·쿠폰']];
+function bulkDays() {
+  const a = V.bFrom, b = V.bTo; if (!a || !b || a > b) return [];
+  const out = []; for (let d = a; d <= b && out.length < 93; d = shiftDay(d, 1)) out.push(d); return out;
+}
+function vBulk() {
+  if (!V.bFrom) { V.bTo = shiftDay(today(), -1); V.bFrom = shiftDay(V.bTo, -6); }
+  const list = CH_ORDER.filter(k => S().ch[k].on), n = bulkDays().length;
+  return `<h1>여러 날 한 번에 넣기</h1>
+  <p class="mute" style="margin:6px 0 14px">배달앱 정산서나 통계 화면의 <b>기간 합계</b>를 넣으면 날짜 수로 똑같이 나눠서 하루씩 넣어 드려요. 매일 입력하기 바쁠 때 일주일·한 달치를 한 번에 넣으세요.</p>
+  <form id="bulk-form">
+   <div class="card"><div class="two">
+    <div class="fg" style="margin-top:0"><label for="b-from">시작 날짜</label><input type="date" id="b-from" value="${esc(V.bFrom)}"></div>
+    <div class="fg" style="margin-top:0"><label for="b-to">마지막 날짜</label><input type="date" id="b-to" value="${esc(V.bTo)}"></div>
+   </div><p class="note" id="b-n">${n ? n + '일로 나눠서 넣어요.' : '날짜를 확인해 주세요.'}</p></div>
+   ${list.map(k => `<div class="card"><h3>${CH[k].name}</h3>${BULK_F.filter(f => !f[2] || CH[k][f[2]]).map(([f, l]) =>
+     `<div class="f"><label for="b-${k}-${f}">${l}${f === 'orders' ? ' <small>건</small>' : ''}</label><input class="r num" id="b-${k}-${f}" data-b="${k}" data-f="${f}" inputmode="numeric" autocomplete="off"></div>`).join('')}</div>`).join('')}
+   <p class="note">비워 둔 앱은 그대로 둬요. 넣은 앱은 그 기간의 기존 숫자를 새 숫자로 바꿔요. 수수료·배달비는 자동 계산돼요.</p>
+   <div class="wiznav"><a class="btn ghost" href="#sales">취소</a><button class="pri" type="submit">나눠서 넣기</button></div>
+  </form>`;
+}
+function applyBulk() {
+  const days = bulkDays(); if (!days.length) { toast('날짜를 확인해 주세요.'); return; }
+  const n = days.length, put = {};
+  document.querySelectorAll('#bulk-form [data-b]').forEach(el => { const v = parse(el.value); if (v) (put[el.dataset.b] = put[el.dataset.b] || {})[el.dataset.f] = Math.round(v); });
+  const chs = Object.keys(put).filter(k => put[k].sales || put[k].orders);
+  if (!chs.length) { toast('주문금액이나 주문 수를 한 곳 이상 넣어 주세요.'); return; }
+  if (D.sample) { D.days = {}; D.exp = []; D.fixed = []; D.sample = false; }
+  days.forEach((d, i) => {
+    const day = D.days[d] = D.days[d] || {};
+    for (const k of chs) {
+      const r = {};
+      for (const [f, v] of Object.entries(put[k])) { const base = Math.floor(v / n), rem = v - base * n; r[f] = base + (i < rem ? 1 : 0); }
+      day[k] = r;
+    }
+    day.savedAt = new Date().toISOString();
+  });
+  save(); toast(`${chs.map(k => CH[k].name).join('·')} ${n}일치를 넣었어요.`);
+  V.repMonth = days[n - 1].slice(0, 7); location.hash = 'report';
+}
 let saveT;
 function salesInput(el) {
   const rec = D.days[V.date] || (D.days[V.date] = {});
   if (el.id === 's-memo') { const t = el.value.trim(); if (t) rec.memo = t; else delete rec.memo; }
   else {
-    const f = el.dataset.f; const v = parse(el.value);
-    const r = rec[V.ch] || (rec[V.ch] = {});
+    const f = el.dataset.f, ch = el.dataset.q || V.ch; const v = parse(el.value);
+    const r = rec[ch] || (rec[ch] = {});
     if (v == null) delete r[f]; else r[f] = v;
-    if (!Object.keys(r).length) delete rec[V.ch];
+    if (!Object.keys(r).length) delete rec[ch];
+    const tab = document.querySelector(`.tabs [data-k="${ch}"]`);
+    if (tab) { const cc = chCalc(ch, rec[ch]); tab.innerHTML = CH[ch].name + (cc.has ? ' <small class="num">' + won(cc.rev) + '</small>' : ''); }
   }
-  if (!Object.keys(rec).length) delete D.days[V.date];
+  if (!Object.keys(rec).filter(x => x !== 'savedAt').length) delete D.days[V.date];
   else rec.savedAt = new Date().toISOString();
   salesResult();
-  const tab = document.querySelector(`.tabs [data-k="${V.ch}"]`);
-  if (tab) { const cc = chCalc(V.ch, (D.days[V.date] || {})[V.ch]); tab.innerHTML = CH[V.ch].name + (cc.has ? ' <small class="num">' + won(cc.rev) + '</small>' : ''); }
   clearTimeout(saveT); saveT = setTimeout(() => { save(); const s = $('s-status'); if (s) s.textContent = '저장했어요 · ' + new Date().toLocaleTimeString('ko-KR', {hour: '2-digit', minute: '2-digit'}); }, 400);
 }
 
@@ -558,9 +632,11 @@ function vSetup() {
     <label><input type="radio" name="cogsMode" value="actual" ${s.cogsMode === 'actual' ? 'checked' : ''}><span><b>실제 구입 금액 입력</b><small>식자재·포장재를 살 때마다 지출에 넣어요. 더 정확하고 세금 계산도 정확해져요.</small></span></label>
    </div>
    ${s.cogsMode === 'rate' ? `<div class="f" style="margin-top:12px"><label for="st-cogs">원가율 (%)<small>식자재와 포장재를 합친 비율</small></label><input class="r num" id="st-cogs" data-s="cogs" inputmode="decimal" value="${s.cogs}"></div>
+   <p class="note">잘 모르겠으면 40%로 두세요. 배달 음식점은 보통 35~45%예요.</p>
+   <details class="more"><summary>세금 계산용 세부 비율 (몰라도 돼요)</summary>
    <div class="f"><label for="st-ex">그중 면세 식재료 비율 (%)<small>고기·채소·쌀처럼 부가세 없는 재료</small></label><input class="r num" id="st-ex" data-s="exShare" inputmode="decimal" value="${s.exShare}"></div>
    <div class="f"><label for="st-tx">그중 과세 재료 비율 (%)<small>포장재·소스·음료처럼 부가세 붙는 재료</small></label><input class="r num" id="st-tx" data-s="txShare" inputmode="decimal" value="${s.txShare}"></div>
-   <p class="note">두 비율은 세금 예상에만 쓰여요. 모르면 그대로 두세요.</p>` : ''}`,
+   <p class="note">두 비율은 세금 예상에만 쓰여요. 모르면 그대로 두세요.</p></details>` : ''}`,
   // 1 배달앱
   `<h2>쓰는 배달앱과 수수료</h2>
    <p class="mute small" style="margin-bottom:10px">기본값은 2026년 12월 정산서 기준이에요. 내 정산서와 다르면 고쳐 주세요. 광고비와 할인은 매출 입력 때 따로 넣어요.</p>
@@ -642,7 +718,7 @@ function makeSample() {
     add(12, 'etc', '소모품', 85000, 'tax');
     add(20, 'etc', '수리비', k === -1 ? 150000 : 0, 'tax');
   }
-  D = normalize({settings: Object.assign(S(), {setup: true}), days, exp: exp.filter(e => e.amt), fixed, sample: true});
+  D = normalize({settings: Object.assign(S(), {setup: true}), days, exp: exp.filter(e => e.amt), fixed, sample: true, ui: D.ui});
   save();
 }
 
@@ -653,8 +729,15 @@ view.addEventListener('click', e => {
   const act = b.dataset.act, k = b.dataset.k;
   switch (act) {
     case 'add-apply': applyAdd(); break;
+    case 'go-sales': V.date = k; location.hash = 'sales'; break;
+    case 'install': if (installEvt) { installEvt.prompt(); installEvt.userChoice.finally(() => { installEvt = null; render(); }); } break;
+    case 'hide-install': D.ui.hideInstall = true; save(); render(); break;
+    case 'share':
+      if (navigator.share) navigator.share({title: '배달 장부', text: SHARE_TEXT, url: APP_URL()}).catch(() => {});
+      else copy(SHARE_TEXT + '\n' + APP_URL(), '링크를 복사했어요. 카톡이나 사장님 모임방에 붙여 넣으세요.');
+      break;
     case 'sample': makeSample(); toast('예시 데이터를 넣었어요.'); location.hash = 'home'; render(); break;
-    case 'clear-sample': D = {v: 1, settings: Object.assign(S(), {setup: false}), days: {}, exp: [], fixed: [], sample: false}; save(); V.step = 0; location.hash = 'setup'; render(); break;
+    case 'clear-sample': D = {v: 1, settings: Object.assign(S(), {setup: false}), days: {}, exp: [], fixed: [], sample: false, ui: D.ui}; save(); V.step = 0; location.hash = 'setup'; render(); break;
     case 'day': V.date = shiftDay(V.date, +k); render(); break;
     case 'ch': V.ch = k; render(); break;
     case 'del-day':
@@ -680,10 +763,10 @@ view.addEventListener('click', e => {
     case 'goto-step': V.step = +k; break;
     case 'reset-fees': CH_ORDER.forEach(x => Object.assign(S().ch[x], {fee: CH[x].fee, pay: CH[x].pay, dlv: CH[x].dlv, vat: CH[x].vat})); save(); render(); toast('수수료를 기본값으로 되돌렸어요.'); break;
     case 'export': exportFile(); break;
-    case 'copy-backup': copy(JSON.stringify(D), '백업 내용을 복사했어요. 메모장이나 카톡 나에게 보내기에 붙여 넣어 두세요.'); break;
+    case 'copy-backup': D.ui.lastBackup = Date.now(); save(); copy(JSON.stringify(D), '백업 내용을 복사했어요. 메모장이나 카톡 나에게 보내기에 붙여 넣어 두세요.'); break;
     case 'import-text': importData($('imp-text').value); break;
     case 'wipe':
-      if (b.dataset.armed) { try { localStorage.removeItem(KEY); } catch {} D = {v: 1, settings: defSettings(), days: {}, exp: [], fixed: [], sample: false}; save(); V.step = 0; location.hash = 'home'; render(); toast('모든 기록을 지웠어요.'); }
+      if (b.dataset.armed) { try { localStorage.removeItem(KEY); } catch {} D = {v: 1, settings: defSettings(), days: {}, exp: [], fixed: [], sample: false, ui: {}}; save(); V.step = 0; location.hash = 'home'; render(); toast('모든 기록을 지웠어요.'); }
       else { b.dataset.armed = 1; b.textContent = '정말 지울까요? 한 번 더 누르세요'; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = '모든 기록 지우기'; } }, 5000); }
       break;
   }
@@ -703,7 +786,8 @@ view.addEventListener('change', e => {
     if (key === 'on' || key === 'vat') { c[key] = el.checked; save(); if (key === 'on') render(); return; }
     const v = parse(el.value); c[key] = v == null ? CH[el.dataset.ch][key] : v; if (key === 'dlv') el.value = fmtIn(c[key]); save(); return;
   }
-  if (el.id === 'e-amt' || el.id === 'fx-amt') { el.value = fmtIn(parse(el.value)); return; }
+  if (el.id === 'e-amt' || el.id === 'fx-amt' || el.dataset.b) { el.value = fmtIn(parse(el.value)); return; }
+  if (el.id === 'b-from' || el.id === 'b-to') { V[el.id === 'b-from' ? 'bFrom' : 'bTo'] = el.value; const n = bulkDays().length; $('b-n').textContent = n ? n + '일로 나눠서 넣어요.' : '날짜를 확인해 주세요.'; return; }
   if (el.id === 'imp-file' && el.files[0]) { const r = new FileReader(); r.onload = () => importData(String(r.result)); r.readAsText(el.files[0]); }
 });
 view.addEventListener('submit', e => {
@@ -716,6 +800,7 @@ view.addEventListener('submit', e => {
     else { item.date = $('e-date').value || today(); D.exp.push(item); V.expMonth = item.date.slice(0, 7); toast(name + ' ' + won(amt) + ' 추가했어요.'); }
     save(); render();
   }
+  if (e.target.id === 'bulk-form') { applyBulk(); return; }
   if (e.target.id === 'fx-form') {
     const amt = parse($('fx-amt').value), name = $('fx-name').value.trim();
     if (!amt || !name) { toast('항목과 금액을 넣어 주세요.'); return; }
@@ -737,7 +822,7 @@ function exportFile() {
     const blob = new Blob([JSON.stringify(D, null, 1)], {type: 'application/json'});
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = '배달장부-백업-' + today() + '.json';
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-    toast('백업 파일을 저장했어요.');
+    D.ui.lastBackup = Date.now(); save(); toast('백업 파일을 저장했어요.'); if (V.view === 'home') render();
   } catch { toast('파일로 저장하지 못했어요. 백업 내용 복사를 써 주세요.'); }
 }
 function importData(text) {
